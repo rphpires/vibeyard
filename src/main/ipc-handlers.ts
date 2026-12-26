@@ -238,7 +238,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('remote:listDirEntries', (_event, host: string, dirs: unknown) =>
     listRemoteDirEntries(host, Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string') : []));
 
-  ipcMain.handle('pty:createShell', (_event, sessionId: string, cwd: string) => {
+  ipcMain.handle('pty:createShell', (_event, sessionId: string, cwd: string, host?: string) => {
     const win = getMainWindow();
     if (!win) return;
 
@@ -256,7 +256,8 @@ export function registerIpcHandlers(): void {
         if (w) {
           w.webContents.send('pty:exit', sessionId, exitCode, signal);
         }
-      }
+      },
+      host,
     );
   });
 

@@ -9,6 +9,7 @@ import {
   isValidSshHost,
   remoteLayout,
   buildRemoteClaudeCommand,
+  buildRemoteShellCommand,
   pathReplacements,
   applyReplacements,
   translateHookCommand,
@@ -138,6 +139,32 @@ describe('buildRemoteClaudeCommand', () => {
       }
     },
   );
+});
+
+describe('buildRemoteShellCommand', () => {
+  const inner = (cmd: string) => cmd.slice(`exec sh -c '`.length, -1).split(`'\\''`).join(`'`);
+
+  it('opens the login shell in the folder', () => {
+    const cmd = buildRemoteShellCommand(`/srv/it's my repo`);
+    expect(cmd.startsWith(`exec sh -c '`)).toBe(true);
+    expect(inner(cmd)).toBe(`cd '/srv/it'\\''s my repo'; exec "\${SHELL:-/bin/sh}" -l`);
+  });
+
+  it.runIf(!isWin)('starts $SHELL in the folder, and still starts it when the folder is missing', () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vy shell-')));
+    try {
+      const shell = path.join(tmp, 'fakeshell');
+      fs.writeFileSync(shell, '#!/bin/sh\nprintf "%s|%s" "$PWD" "$1"\n', { mode: 0o755 });
+      const run = (dir: string) =>
+        spawnSync('sh', ['-c', buildRemoteShellCommand(dir)], { cwd: tmp, env: { ...process.env, SHELL: shell }, encoding: 'utf-8' });
+      expect(run(tmp).stdout).toBe(`${tmp}|-l`);
+      const missing = run(path.join(tmp, 'nope'));
+      expect(missing.stdout).toBe(`${tmp}|-l`);
+      expect(missing.stderr).toContain('nope');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('buildRemoteClaudeCommand env', () => {

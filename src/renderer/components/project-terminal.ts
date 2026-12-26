@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { appState, type ProjectRecord } from '../state.js';
 import { sessionLocation } from '../session-utils.js';
-import { localProjectFolder } from '../../shared/project-folder.js';
+import { projectFolderLocation, type ProjectFolderLocation } from '../../shared/project-folder.js';
 import { fitAllVisible } from './terminal-pane.js';
 import { destroySearchBar, hideSearchBar } from './search-bar.js';
 import { shortcutManager, displayKeys } from '../shortcuts.js';
@@ -21,6 +21,8 @@ interface ShellTerminalInstance {
   projectId: string;
   sessionId: string;
   spawned: boolean;
+  /** Set once started over SSH: after an exit only the Restart button reconnects. */
+  remote?: boolean;
 }
 
 const shells = new Map<string, ShellTerminalInstance[]>();
@@ -110,14 +112,16 @@ function createShell(projectId: string): ShellTerminalInstance {
 }
 
 /**
- * Where a project's shell starts: its local folder; else (Temporary or remote
- * project) the active session's folder when that is local, else home.
+ * Where a project's shell starts: its folder, on this machine or on its SSH
+ * host. The Temporary project has none, so its active session's folder when
+ * that is local, else home: its shells are kept across session switches, so one
+ * on a session's host could be mistaken for a local shell later.
  */
-async function shellCwd(project: ProjectRecord): Promise<string> {
-  const folder = localProjectFolder(project);
+async function shellLocation(project: ProjectRecord): Promise<ProjectFolderLocation> {
+  const folder = projectFolderLocation(project);
   if (folder) return folder;
-  const loc = sessionLocation(project, project.sessions.find((s) => s.id === project.activeSessionId));
-  return loc.cwd && !loc.host ? loc.cwd : window.vibeyard.fs.expandPath('~');
+  const { cwd, host } = sessionLocation(project, project.sessions.find((s) => s.id === project.activeSessionId));
+  return cwd && !host ? { path: cwd } : { path: await window.vibeyard.fs.expandPath('~') };
 }
 
 async function spawnShell(instance: ShellTerminalInstance, project: ProjectRecord): Promise<void> {
@@ -127,7 +131,9 @@ async function spawnShell(instance: ShellTerminalInstance, project: ProjectRecor
   const overlay = instance.element.querySelector('.terminal-exit-overlay');
   if (overlay) overlay.remove();
 
-  await window.vibeyard.pty.createShell(instance.sessionId, await shellCwd(project));
+  const { path, host } = await shellLocation(project);
+  instance.remote = !!host;
+  await window.vibeyard.pty.createShell(instance.sessionId, path, host);
 }
 
 function activateShellInstance(instance: ShellTerminalInstance): void {
@@ -150,7 +156,8 @@ function activateShellInstance(instance: ShellTerminalInstance): void {
 
   activeShellByProject.set(instance.projectId, instance.id);
 
-  if (!instance.spawned) {
+  // This also runs on every project-changed; a dropped SSH shell must not log in again by itself.
+  if (!instance.spawned && !instance.remote) {
     const project = appState.projects.find(p => p.id === instance.projectId);
     if (project) spawnShell(instance, project);
   }

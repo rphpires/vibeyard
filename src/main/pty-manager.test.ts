@@ -42,7 +42,7 @@ vi.mock('./providers/nvm', () => ({
 
 import * as fs from 'fs';
 import * as child_process from 'child_process';
-import { spawnPty, writePty, resizePty, killPty, getPtyCwd, getRegistryPath, getFullPath, resetPathCache, resolveWindowsShell, withUtf8Locale, applyCtlEnv } from './pty-manager';
+import { spawnPty, spawnShellPty, writePty, resizePty, killPty, getPtyCwd, getRegistryPath, getFullPath, resetPathCache, resolveWindowsShell, withUtf8Locale, applyCtlEnv } from './pty-manager';
 import { resolveCtlToken, _resetCtlTokensForTesting } from './ctl-tokens';
 import { CTL_BIN_DIR, CTL_COMMANDS_DIR, CTL_INSTANCE_RE } from './ctl-paths';
 import { initProviders } from './providers/registry';
@@ -842,5 +842,42 @@ describe('ctl token lifecycle in spawnPty', () => {
     const token = mockSpawn.mock.calls[0][2].env.VIBEYARD_CTL_TOKEN;
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(resolveCtlToken(token)).toBeUndefined();
+  });
+});
+
+describe('spawnShellPty', () => {
+  it('spawns a local shell in the folder', () => {
+    mockSpawn.mockReturnValue(createMockPtyProcess());
+    spawnShellPty('shell-local', '/repo', vi.fn(), vi.fn());
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    expect(mockSpawn.mock.calls[0][1]).toEqual([]);
+    expect(mockSpawn.mock.calls[0][2].cwd).toBe('/repo');
+  });
+
+  it('runs ssh to the host, starting in the remote folder', () => {
+    mockSpawn.mockReturnValue(createMockPtyProcess());
+    spawnShellPty('shell-remote', '/srv/repo', vi.fn(), vi.fn(), 'dev');
+    const [file, args, opts] = mockSpawn.mock.calls[0];
+    expect(file).toMatch(/ssh/);
+    expect(args.slice(0, -1)).toEqual(['-t', '-o', 'ServerAliveInterval=30', 'dev']);
+    expect(args.at(-1)).toContain('/srv/repo');
+    // The remote folder does not exist here, so it must not be the local cwd.
+    expect(opts.cwd).toBe('/mock/home');
+  });
+
+  it('reports a failed ssh start in the pane instead of throwing', () => {
+    mockSpawn.mockImplementationOnce(() => { throw new Error('File not found'); });
+    const onData = vi.fn();
+    const onExit = vi.fn();
+    spawnShellPty('shell-nossh', '/srv', onData, onExit, 'dev');
+    expect(onData).toHaveBeenLastCalledWith(expect.stringContaining('File not found'));
+    expect(onExit).toHaveBeenCalledWith(1);
+  });
+
+  it('refuses a host that ssh would read as an option', () => {
+    const onExit = vi.fn();
+    spawnShellPty('shell-bad', '/srv', vi.fn(), onExit, '-oProxyCommand=x');
+    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(onExit).toHaveBeenCalledWith(1);
   });
 });

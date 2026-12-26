@@ -7,7 +7,7 @@ import type { ViewKind } from '../shared/session-window.js';
 export interface VibeyardApi {
   pty: {
     create(sessionId: string, cwd: string, cliSessionId: string | null, isResume: boolean, extraArgs?: string, providerId?: ProviderId, initialPrompt?: string, systemPrompt?: string, envVars?: string, configDir?: string, cliName?: string, remoteHost?: string): Promise<void>;
-    createShell(sessionId: string, cwd: string): Promise<void>;
+    createShell(sessionId: string, cwd: string, host?: string): Promise<void>;
     write(sessionId: string, data: string): void;
     resize(sessionId: string, cols: number, rows: number): void;
     kill(sessionId: string): Promise<void>;
