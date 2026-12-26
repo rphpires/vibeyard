@@ -162,6 +162,17 @@ export function buildRemoteClaudeCommand(opts: {
   return `exec env CLAUDE_IDE_SESSION_ID=${shQuote(opts.sessionId)} bash -lc ${shQuote(inner)}`;
 }
 
+/**
+ * The command handed to `ssh -t <host>` for a project terminal: the user's own
+ * login shell, started in `remotePath`. A folder that cannot be entered prints
+ * cd's error and leaves the shell in the remote home. Wrapped in `sh -c`
+ * because the login shell that parses this line may be fish or csh, which have
+ * no `${VAR:-default}`.
+ */
+export function buildRemoteShellCommand(remotePath: string): string {
+  return `exec sh -c ${shQuote(`cd ${shQuotePath(remotePath)}; exec "\${SHELL:-/bin/sh}" -l`)}`;
+}
+
 /** `export` lines for the session env; names that are not shell identifiers are dropped. */
 export function buildEnvScript(env: Record<string, string>): string {
   return Object.entries(env)

@@ -237,3 +237,65 @@ describe('applyThemeToAllShells()', () => {
     expect((instance.terminal as unknown as FakeTerminal).options.theme).toBe(lightTerminalTheme);
   });
 });
+
+describe('project shell location', () => {
+  const createShell = vi.fn();
+  let handlers: Record<string, () => void>;
+
+  async function open(project: Record<string, unknown>) {
+    vi.resetModules();
+    vi.clearAllMocks();
+    handlers = {};
+    mockStateOn.mockImplementation((event: string, cb: () => void) => { handlers[event] = cb; });
+    vi.stubGlobal('document', makeFakeDocument());
+    vi.stubGlobal('window', {
+      vibeyard: {
+        pty: { write: mockPtyWrite, kill: vi.fn(), resize: vi.fn(), createShell },
+        fs: { expandPath: vi.fn().mockResolvedValue('/home/me') },
+      },
+    });
+    vi.stubGlobal('ResizeObserver', class { observe(): void {} });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => cb());
+
+    const { appState } = await import('../state.js');
+    const { initProjectTerminal } = await import('./project-terminal.js');
+    const record = { id: 'p', terminalPanelOpen: true, sessions: [], ...project };
+    (appState as any).activeProject = record;
+    (appState as any).projects = [record];
+    initProjectTerminal();
+    handlers['state-loaded']();
+    await vi.waitFor(() => expect(createShell).toHaveBeenCalledTimes(1));
+    return createShell.mock.calls[0].slice(1);
+  }
+
+  it('opens a local project in its folder', async () => {
+    expect(await open({ path: '/repo' })).toEqual(['/repo', undefined]);
+  });
+
+  it('opens a remote project in its folder on the host', async () => {
+    expect(await open({ path: '/srv/repo', remoteHost: 'dev' })).toEqual(['/srv/repo', 'dev']);
+  });
+
+  it("opens the Temporary project in its active session's folder only when that is local", async () => {
+    const local = [{ id: 's', runPath: '/x' }];
+    expect(await open({ path: '', temporary: true, sessions: local, activeSessionId: 's' })).toEqual(['/x', undefined]);
+    const remote = [{ id: 's', runPath: '/srv/x', sshHost: 'dev' }];
+    expect(await open({ path: '', temporary: true, sessions: remote, activeSessionId: 's' })).toEqual(['/home/me', undefined]);
+  });
+
+  it.each([['dev', 1], [undefined, 2]])('after an exit, a project change respawns only a local shell (host %s)', async (remoteHost, spawns) => {
+    await open({ path: '/repo', remoteHost });
+    const { handleShellPtyExit } = await import('./project-terminal.js');
+    // The fake overlay has no DOM query support; only the Restart button lookup needs it.
+    const query = vi.spyOn(FakeEl.prototype, 'querySelector').mockReturnValueOnce({ addEventListener: vi.fn() } as never);
+    handleShellPtyExit(createShell.mock.calls[0][0], 255);
+    query.mockRestore();
+    handlers['project-changed']();
+    await new Promise((r) => setTimeout(r));
+    expect(createShell).toHaveBeenCalledTimes(spawns as number);
+  });
+
+  it('falls back to the local home when there is no folder', async () => {
+    expect(await open({ path: '', temporary: true })).toEqual(['/home/me', undefined]);
+  });
+});

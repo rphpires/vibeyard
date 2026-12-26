@@ -12,7 +12,7 @@ import { isWin, pathSep, utf8LocaleEnv } from './platform';
 import { nvmDefaultNodeBinDir } from './providers/nvm';
 import { issueCtlToken, revokeCtlToken } from './ctl-tokens';
 import { CTL_BIN_DIR, CTL_COMMAND_PATH, CTL_COMMANDS_DIR } from './ctl-paths';
-import { ensureRemoteSetup, stageRemoteEnv, buildRemoteClaudeCommand, resolveSshBinary, watchRemoteSession, unwatchRemoteSession, remoteCtlEnv, type RemoteInfo } from './remote-ssh';
+import { ensureRemoteSetup, stageRemoteEnv, buildRemoteClaudeCommand, buildRemoteShellCommand, isValidSshHost, resolveSshBinary, watchRemoteSession, unwatchRemoteSession, remoteCtlEnv, type RemoteInfo } from './remote-ssh';
 
 interface PtyInstance {
   process: pty.IPty;
@@ -298,6 +298,25 @@ export async function spawnPty(
   ptys.set(sessionId, { process: ptyProcess, sessionId });
 }
 
+/** End a session that could not start, with the reason written into its pane. */
+function failInPane(msg: string, onData: (data: string) => void, onExit: (exitCode: number) => void): void {
+  onData(`\r\n\x1b[31m${msg}\x1b[0m\r\n`);
+  onExit(1);
+}
+
+/** A local PTY running `ssh -t <host> <remoteCmd>`. */
+function spawnSshPty(host: string, remoteCmd: string, rows: number): pty.IPty {
+  const env = { ...process.env, TERM: 'xterm-256color' } as Record<string, string>;
+  delete env.CLAUDE_CODE;
+  return pty.spawn(resolveSshBinary(), ['-t', '-o', 'ServerAliveInterval=30', host, remoteCmd], {
+    name: 'xterm-256color',
+    cols: 120,
+    rows,
+    cwd: os.homedir(),
+    env,
+  });
+}
+
 /**
  * Spawn a CLI session on an SSH host (see remote-ssh.ts). The local PTY runs
  * `ssh -t`; status comes back through the per-host mirror into STATUS_DIR.
@@ -315,10 +334,7 @@ async function spawnRemotePty(
   onData: (data: string) => void,
   onExit: (exitCode: number, signal?: number) => void,
 ): Promise<void> {
-  const fail = (msg: string) => {
-    onData(`\r\n\x1b[31m${msg}\x1b[0m\r\n`);
-    onExit(1);
-  };
+  const fail = (msg: string) => failInPane(msg, onData, onExit);
   if (providerId !== 'claude') {
     fail(`Remote (SSH) sessions currently support only Claude Code, not '${providerId}'.`);
     return;
@@ -351,8 +367,6 @@ async function spawnRemotePty(
     envFile,
     pathPrepend: info.ctlBinDir,
   });
-  const env = { ...process.env, TERM: 'xterm-256color' } as Record<string, string>;
-  delete env.CLAUDE_CODE;
 
   const watch = watchRemoteSession(info, sessionId);
   const teardown = () => {
@@ -362,13 +376,7 @@ async function spawnRemotePty(
 
   let ptyProcess: pty.IPty;
   try {
-    ptyProcess = pty.spawn(resolveSshBinary(), ['-t', '-o', 'ServerAliveInterval=30', remoteHost, remoteCmd], {
-      name: 'xterm-256color',
-      cols: 120,
-      rows: 30,
-      cwd: os.homedir(),
-      env,
-    });
+    ptyProcess = spawnSshPty(remoteHost, remoteCmd, 30);
   } catch (err) {
     teardown();
     throw err;
@@ -486,27 +494,45 @@ export function killPty(sessionId: string): void {
   }
 }
 
+/** Spawn a project terminal: a shell in `cwd` on this machine, or on `host` over SSH when given. */
 export function spawnShellPty(
   sessionId: string,
   cwd: string,
   onData: (data: string) => void,
-  onExit: (exitCode: number, signal?: number) => void
+  onExit: (exitCode: number, signal?: number) => void,
+  /** SSH host whose folder `cwd` is. */
+  host?: string,
 ): void {
   if (ptys.has(sessionId)) {
     killPty(sessionId);
   }
 
-  const shell = isWin
-    ? (process.env.COMSPEC || 'cmd.exe')
-    : (process.env.SHELL || '/bin/zsh');
-  const shellEnv = withUtf8Locale({ ...process.env, PATH: getFullPath() });
-  const ptyProcess = pty.spawn(shell, [], {
-    name: 'xterm-256color',
-    cols: 120,
-    rows: 15,
-    cwd,
-    env: shellEnv,
-  });
+  let ptyProcess: pty.IPty;
+  if (host) {
+    if (!isValidSshHost(host)) {
+      failInPane(`Invalid SSH host: ${host}`, onData, onExit);
+      return;
+    }
+    onData(`\x1b[2mConnecting to ${host}…\x1b[0m\r\n`);
+    try {
+      ptyProcess = spawnSshPty(host, buildRemoteShellCommand(cwd), 15);
+    } catch (err) {
+      // e.g. no OpenSSH client; the renderer does not catch a rejected createShell.
+      failInPane(`Could not start ssh: ${err instanceof Error ? err.message : String(err)}`, onData, onExit);
+      return;
+    }
+  } else {
+    const shell = isWin
+      ? (process.env.COMSPEC || 'cmd.exe')
+      : (process.env.SHELL || '/bin/zsh');
+    ptyProcess = pty.spawn(shell, [], {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 15,
+      cwd,
+      env: withUtf8Locale({ ...process.env, PATH: getFullPath() }),
+    });
+  }
 
   ptyProcess.onData((data) => onData(data));
   ptyProcess.onExit(({ exitCode, signal }) => {

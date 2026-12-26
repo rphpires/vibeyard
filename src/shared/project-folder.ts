@@ -2,7 +2,7 @@
  * The project's folder on *this* machine, or undefined when it has none: a
  * remote (SSH) project's `path` is on its host, and the built-in Temporary
  * project has no folder at all (each of its sessions carries its own). Every
- * project-folder feature (git, file listing, shell cwd, the fs sandbox) asks
+ * project-folder feature (git, Quick Open, the fs sandbox) asks
  * this instead of checking `remoteHost` / `temporary` itself.
  */
 export function localProjectFolder(project: ProjectFolderSource): string | undefined {
@@ -20,8 +20,8 @@ export interface ProjectFolderLocation {
 
 /**
  * The project's folder wherever it lives, or undefined when it has none (the
- * Temporary project). Features that can work over SSH (the sidebar file tree)
- * ask this; local-only ones ask `localProjectFolder`.
+ * Temporary project). Features that can work over SSH (the sidebar file
+ * tree, the project shell) ask this; local-only ones ask `localProjectFolder`.
  */
 export function projectFolderLocation(project: ProjectFolderSource): ProjectFolderLocation | undefined {
   if (project.temporary || !project.path) return undefined;
